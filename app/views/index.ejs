@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="ko" class="overflow-hidden">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <title>TmapCodingTest (Key Hidden)</title>
+
+    <!-- UI libs -->
+    <link href="https://cdn.jsdelivr.net/npm/daisyui@5" rel="stylesheet" />
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+
+    <!-- Leaflet -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+    <!-- Excel(xlsx) -->
+    <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+
+    <style>
+      /* 지도 영역 고정 크기 */
+      #map_div {
+        width: 890px;
+        height: 890px;
+        position: relative;
+        z-index: 0;
+      }
+      .size-15 { width: 60px; height: 60px; }
+    </style>
+  </head>
+
+  <body class="overflow-hidden">
+    <!-- 지도 -->
+    <section class="relative h-dvh w-dvh bg-black/20">
+      <div id="map_div" class="size-full object-cover"></div>
+    </section>
+
+    <!-- 상단 검색 -->
+    <div class="fixed top-0 left-0 right-0 p-1 bg-white flex items-center gap-2 z-[1000]">
+      <label class="input w-full" style="width: 890px;">
+        <input id="keyword" type="search" required placeholder="Search"/>
+      </label>
+      <button id="btnPoi" type="button" class="flex-none size-10 cursor-pointer" title="Search POI">
+        <svg class="w-full h-[2rem] opacity-50" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+          <g stroke-linejoin="round" stroke-linecap="round" stroke-width="2.5" fill="none" stroke="currentColor">
+            <circle cx="11" cy="11" r="8"></circle>
+            <path d="m21 21-4.3-4.3"></path>
+          </g>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Import -->
+    <div class="fixed bottom-10 left-10 z-[10000] grid grid-rows-2 gap-4">
+      <button id="btnRefresh" type="button"
+        class="grid size-15 place-content-center rounded-full border border-[#ccc] bg-[#fff] shadow-md"
+        aria-label="refresh">refresh</button>
+
+      <button id="excelBtn" type="button"
+        class="grid size-15 place-content-center rounded-full border border-[#ccc] bg-[#fff] shadow-md"
+        aria-label="import">import</button>
+
+      <input id="excelInput" type="file" accept=".xlsx,.xls" style="display:none" />
+    </div>
+
+    <script>
+      // 아이콘
+      const ICONS = {
+        current: "/images/pin-red.svg",      // 현재 위치
+        poi:     "/images/pin-location.svg"  // POI
+      };
+
+      // Leaflet 아이콘
+      const currentIcon = L.icon({ iconUrl: ICONS.current, iconSize: [32, 32], iconAnchor: [16, 32] });
+      const poiIcon     = L.icon({ iconUrl: ICONS.poi,     iconSize: [32, 32], iconAnchor: [16, 32] });
+
+      // 지도 초기화
+      const map = L.map("map_div").setView([37.5665, 126.9780], 12);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: "&copy; OpenStreetMap"
+      }).addTo(map);
+
+      // 레이어 & 인덱스
+      const poiLayer = L.layerGroup().addTo(map);
+      const markerIndexById   = new Map(); // id(string) -> L.Marker
+      const markerIndexByName = new Map(); // lower(name) -> L.Marker
+      let lastHighlighted = null;
+
+      //  현재 위치 추적 (구현만 하고 테스트 시도 하였으나 정상 동작 확인 미완료)
+      let watchId = null;
+      let myMarker = null;
+      let lastLatLng = null;
+
+      const MIN_MOVE_M = 5;
+
+      function shouldUpdate(lat, lng, acc) {
+        if (typeof acc === "number" && acc > 100) return false; // 정확도 100m보다 나쁘면 스킵
+        const next = L.latLng(lat, lng);
+        if (!lastLatLng) return true;
+        return lastLatLng.distanceTo(next) >= MIN_MOVE_M;
+      }
+
+      function startTrackingMyLocation({ follow = false } = {}) {
+        if (!("geolocation" in navigator)) {
+          console.warn("이 브라우저는 위치 기능을 지원하지 않습니다.");
+          return;
+        }
+
+        // 기존 watch가 있으면 정리
+        if (watchId != null) {
+          navigator.geolocation.clearWatch(watchId);
+          watchId = null;
+        }
+
+        // 처음 현재 위치로 마커 생성/이동
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const { latitude: lat, longitude: lng } = pos.coords;
+
+            if (!myMarker) {
+              myMarker = L.marker([lat, lng], { icon: currentIcon, title: "현재 위치" }).addTo(map);
+            } else {
+              myMarker.setLatLng([lat, lng]);
+            }
+            lastLatLng = L.latLng(lat, lng);
+            map.setView([lat, lng], Math.max(map.getZoom(), 15), { animate: true });
+
+            // 지속 추적: 위치 변동/센서 갱신 시마다 호출
+            watchId = navigator.geolocation.watchPosition(
+              (p) => {
+                const { latitude, longitude, accuracy } = p.coords;
+                if (!shouldUpdate(latitude, longitude, accuracy)) return;
+
+                myMarker?.setLatLng([latitude, longitude]);
+                lastLatLng = L.latLng(latitude, longitude);
+
+                if (follow) {
+                  map.setView([latitude, longitude], map.getZoom(), { animate: false });
+                }
+              },
+              (err) => {
+                console.warn("watchPosition error:", err);
+              },
+              {
+                enableHighAccuracy: true,
+                maximumAge: 0,   // 캐시 금지: 항상 최신값
+                timeout: 15000
+              }
+            );
+          },
+          (err) => {
+            console.warn("getCurrentPosition error:", err);
+          },
+          { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+        );
+      }
+
+      // 페이지 로드시 추적 시작
+      window.addEventListener("load", () => startTrackingMyLocation({ follow: false }));
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          startTrackingMyLocation({ follow: false });
+        }
+      });
+
+      window.addEventListener("beforeunload", () => {
+        if (watchId != null) navigator.geolocation.clearWatch(watchId);
+      });
+
+      //버튼 클릭(엑셀 import)
+      const excelBtn   = document.getElementById("excelBtn");
+      const excelInput = document.getElementById("excelInput");
+
+      excelBtn?.addEventListener("click", () => excelInput?.click());
+      excelInput?.addEventListener("change", handleExcel);
+
+      async function handleExcel() {
+        const file = excelInput.files[0];
+        if (!file) return;
+
+        try {
+          const buf  = await file.arrayBuffer();
+          const wb   = XLSX.read(buf, { type: "array" });
+          const sh   = wb.Sheets[wb.SheetNames[0]];
+          const rows = XLSX.utils.sheet_to_json(sh, { defval: null, raw: false });
+
+          const get = (o, keys) => { for (const k of keys) if (o[k] != null) return o[k]; return null; };
+
+          let idx = 1;
+          const mapped = [];
+          for (const r of rows) { //
+            const name = String(get(r, ["title"]) ?? "").trim();
+            const lat  = Number(get(r, ["latitude"]));
+            const lng  = Number(get(r, ["longitude"]));
+            if (!name || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+            mapped.push({ index: idx++, name, lat, lng });
+          }
+          if (!mapped.length) return alert("유효한 데이터가 없습니다.");
+
+          //엑셀 data insert api
+          const res  = await fetch("/api/insert", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ rows: mapped })
+          });
+          const json = await res.json();
+
+          //alert(`업로드 완료: ${json.inserted || 0}건`);
+          await reloadFromDB();
+        } catch (e) {
+          console.error(e);
+          //alert("업로드 실패: " + e.message);
+        } finally {
+          excelInput.value = "";
+        }
+      }
+
+      // 마커 초기화
+      function clearPoiMarkers() {
+        poiLayer.clearLayers();
+        markerIndexById.clear();
+        markerIndexByName.clear();
+        lastHighlighted = null;
+      }
+
+      function addPoiMarker({ id, idx, name, lat, lng }) {
+        const key = id ?? idx;
+        const marker = L.marker([lat, lng], { icon: poiIcon, title: name || "" }).addTo(poiLayer);
+
+        if (key != null) markerIndexById.set(String(key), marker);
+        if (name) markerIndexByName.set(String(name).toLowerCase(), marker);
+
+        marker.on("click", () => centerOnMarker(marker));
+        return marker;
+      }
+
+      function renderPoiMarkers(rows) {
+        rows.forEach(addPoiMarker);
+      }
+
+      function centerOnMarker(marker, zoom = 18) {
+        map.setView(marker.getLatLng(), zoom, { animate: true });
+
+        // 마커 클릭
+        try {
+          if (lastHighlighted && lastHighlighted !== marker) lastHighlighted.setIcon(poiIcon);
+          marker.setIcon(currentIcon);
+          lastHighlighted = marker;
+        } catch (_) {}
+      }
+
+      // DB 목록 새로고침
+      async function reloadFromDB() {
+        try {
+          const res = await fetch("/api/list", { cache: "no-store" });
+          if (!res.ok) throw new Error("list failed");
+          const json = await res.json();
+          const rows = Array.isArray(json?.rows) ? json.rows : [];
+
+          clearPoiMarkers();
+
+          const normalized = rows.map(r => ({
+            id:  r.id ?? r.idx,
+            idx: r.idx ?? r.id,
+            name: r.name,
+            lat: Number(r.lat),
+            lng: Number(r.lng)
+          }));
+
+          renderPoiMarkers(normalized);
+
+          if (normalized.length) {
+            const bounds = L.latLngBounds(normalized.map(r => [r.lat, r.lng]));
+            map.fitBounds(bounds, { padding: [40, 40] });
+          }
+        } catch (e) {
+          console.error(e);
+          alert("목록 불러오기에 실패했습니다: " + e.message);
+        }
+      }
+
+      document.getElementById("btnRefresh")?.addEventListener("click", reloadFromDB);
+      window.addEventListener("load", reloadFromDB);
+
+      // 검색 버튼 (enter, 검색)
+      const $search    = document.getElementById("keyword");
+      const $searchBtn = document.getElementById("btnPoi");
+
+      async function onSearch() {
+        const q = ($search?.value || "").trim();
+        if (!q) return;
+
+        // 1) 로컬
+        const local = markerIndexByName.get(q.toLowerCase());
+        if (local) return centerOnMarker(local);
+
+        // 2) DB
+        try {
+          const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            let row = data && data.ok
+              ? (data.data || data.row || (Array.isArray(data.rows) ? data.rows[0] : data))
+              : data;
+            if (Array.isArray(row)) row = row[0];
+
+            if (row && Number.isFinite(+row.lat) && Number.isFinite(+row.lng)) {
+              const m = addPoiMarker({
+                id: row.idx ?? row.id ?? `__db_${Date.now()}`,
+                name: row.name ?? q,
+                lat: +row.lat, lng: +row.lng
+              });
+              return centerOnMarker(m);
+            }
+          }
+        } catch (_) {}
+
+        // 3) 🔹TMAP POI 프록시 폴백
+        try {
+          const r2 = await fetch(`/api/tmap/poi?keyword=${encodeURIComponent(q)}`, { cache: "no-store" });
+          if (!r2.ok) throw 0;
+          const j2 = await r2.json();
+
+          const poi = j2?.data?.searchPoiInfo?.pois?.poi?.[0];
+          if (!poi) return;
+
+          const lat = Number(poi.noorLat ?? poi.frontLat ?? poi.lat);
+          const lng = Number(poi.noorLon ?? poi.frontLon ?? poi.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+          const m = addPoiMarker({
+            id: poi.id,
+            name: poi.name,
+            lat, lng
+          });
+          centerOnMarker(m);
+        } catch (e) {
+          console.error(e);
+        }
+      }
+
+      $search?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") onSearch();
+      });
+      $searchBtn?.addEventListener("click", onSearch);
+    </script>
+  </body>
+</html>

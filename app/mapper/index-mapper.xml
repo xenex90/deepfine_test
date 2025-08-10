@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="poi">
+
+    <insert id="insertPoi" parameterType="app.dto.Poi">
+        INSERT INTO tb_poi (idx, name, lat, lng)
+        VALUES (#{index}, #{name}, #{lat}, #{lng})
+    </insert>
+
+    <delete id="deleteAllPoi">
+        DELETE FROM tb_poi
+    </delete>
+
+    <select id="searchPoiByName">
+        SELECT idx, name, lat, lng
+        FROM tb_poi
+        WHERE lower(name) LIKE '%' || lower(#{q}) || '%'
+        ORDER BY name ASC
+    </select>
+
+    <select id="listPoi">
+        SELECT
+            idx,
+            name,
+            lat,
+            lng
+        FROM tb_poi
+        ORDER BY idx DESC
+    </select>
+
+</mapper>
